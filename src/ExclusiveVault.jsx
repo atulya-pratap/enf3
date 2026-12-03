@@ -1,0 +1,724 @@
+import React, { useState, useMemo, useEffect } from 'react';
+
+const clean = (v) => (v === null || v === undefined ? '' : String(v).trim());
+
+const getPhotoUrl = (p) => {
+  const u = p?.image_url || p?.photo_url || p?.avatar_url || p?.photo || p?.image;
+  return typeof u === 'string' && u.trim() !== '' ? u.trim() : null;
+};
+
+const formatTimeAgo = (iso) => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+};
+
+function ConfessionCard({ confession, number }) {
+  const [expanded, setExpanded] = useState(false);
+  const title = clean(confession.title);
+  const body = clean(confession.message);
+  const isLong = body.length > 260;
+  const shownText = isLong && !expanded ? `${body.slice(0, 260).trim()}…` : body;
+  const dateLabel = formatTimeAgo(confession.created_at);
+
+  return (
+    <article className="paper confess-card">
+      <div className="confess-top">
+        <span className="confess-badge">🤫 Anonymous #{number}</span>
+        {dateLabel && <small className="confess-date">{dateLabel}</small>}
+      </div>
+
+      {title && <h4>{title}</h4>}
+
+      {body && (
+        <>
+          <p className="confess-body">{shownText}</p>
+          {isLong && (
+            <button
+              type="button"
+              className="confess-more-btn"
+              onClick={() => setExpanded((e) => !e)}
+            >
+              {expanded ? 'Show less ↑' : 'Read full confession ↓'}
+            </button>
+          )}
+        </>
+      )}
+
+      <div className="confess-foot">
+        <div className="confess-author">
+          <span className="hand">— Anonymous Navodayan</span>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+export default function ExclusiveVault({
+  currentUser,
+  students,
+  submissions = [],
+  confessions = [],
+  activityLogs,
+  initialTab = 'confessions',
+  onOpenProfile,
+  onUpdateProfile,
+  onCreateSubmission,
+  onCreateConfession,
+  onLogout,
+  onBack,
+}) {
+  const [tab, setTab] = useState(initialTab);
+
+  useEffect(() => {
+    if (['confessions', 'wrapped', 'activity', 'edit', 'submit'].includes(initialTab)) {
+      setTab(initialTab);
+    }
+  }, [initialTab]);
+
+  // Anonymous Confession form state
+  const [confessForm, setConfessForm] = useState({ title: '', message: '' });
+  const [postingConfession, setPostingConfession] = useState(false);
+
+  // Edit My Card form (keeps anything_else strictly for the student's profile)
+  const [form, setForm] = useState({
+    bio: clean(currentUser.bio),
+    favourite_quote: clean(currentUser.favourite_quote),
+    favourite_song: clean(currentUser.favourite_song),
+    yt_link: clean(currentUser.yt_link),
+    yt_time: clean(currentUser.yt_time),
+    future_goal: clean(currentUser.future_goal),
+    instagram: clean(currentUser.instagram),
+    anything_else: clean(currentUser.anything_else),
+    anything_else_brief: clean(currentUser.anything_else_brief),
+  });
+  const [saving, setSaving] = useState(false);
+
+  // New Submission (Story / Photo / Creative) form
+  const [subForm, setSubForm] = useState({
+    section: 'creative',
+    category: 'Poem',
+    title: '',
+    excerpt: '',
+    content: '',
+    image_url: '',
+    color_class: 'c1',
+  });
+  const [publishing, setPublishing] = useState(false);
+
+  useEffect(() => {
+    setForm({
+      bio: clean(currentUser.bio),
+      favourite_quote: clean(currentUser.favourite_quote),
+      favourite_song: clean(currentUser.favourite_song),
+      yt_link: clean(currentUser.yt_link),
+      yt_time: clean(currentUser.yt_time),
+      future_goal: clean(currentUser.future_goal),
+      instagram: clean(currentUser.instagram),
+      anything_else: clean(currentUser.anything_else),
+      anything_else_brief: clean(currentUser.anything_else_brief),
+    });
+  }, [currentUser]);
+
+  const myWorks = useMemo(
+    () => submissions.filter((s) => String(s.student_id) === String(currentUser.id)),
+    [submissions, currentUser.id]
+  );
+
+  const stats = useMemo(() => {
+    const total = students.length;
+    const maths = students.filter((s) => clean(s.section).toLowerCase() === 'maths').length;
+    const bio = students.filter((s) => clean(s.section).toLowerCase() === 'bio').length;
+
+    const houseCounts = ['Aravali', 'Nilgiri', 'Shivalik', 'Udaygiri'].map((h) => ({
+      name: h,
+      count: students.filter((s) => clean(s.house) === h).length,
+    }));
+
+    const goals = students.map((s) => clean(s.future_goal)).filter(Boolean);
+    const doctors = goals.filter((g) => /doctor|dermatologist|neurosurgeon|medical/i.test(g)).length;
+    const engineers = goals.filter((g) => /engineer|iit|software/i.test(g)).length;
+
+    const maggieMentions = students.filter((s) =>
+      `${clean(s.favourite_jnv_memory)} ${clean(s.navodaya_means)}`.toLowerCase().includes('magg')
+    ).length;
+
+    return { total, maths, bio, houseCounts, doctors, engineers, maggieMentions };
+  }, [students]);
+
+  const handlePostConfession = async (e) => {
+    e.preventDefault();
+    if (!confessForm.message.trim()) return;
+    setPostingConfession(true);
+    try {
+      await onCreateConfession?.({
+        title: confessForm.title.trim(),
+        message: confessForm.message.trim(),
+      });
+      setConfessForm({ title: '', message: '' });
+    } catch {
+      // Toast shown by handler; preserve typed text
+    } finally {
+      setPostingConfession(false);
+    }
+  };
+
+  const handleSave = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await onUpdateProfile(form);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handlePublish = async (e) => {
+    e.preventDefault();
+    if (!subForm.title.trim() && !subForm.excerpt.trim() && !subForm.image_url.trim()) return;
+    setPublishing(true);
+    try {
+      await onCreateSubmission({
+        section: subForm.section,
+        category: subForm.category.trim(),
+        title: subForm.title.trim(),
+        excerpt: subForm.excerpt.trim() || subForm.content.trim().slice(0, 140),
+        content: subForm.content.trim(),
+        image_url: subForm.image_url.trim(),
+        color_class: subForm.color_class,
+      });
+      setSubForm((prev) => ({
+        ...prev,
+        title: '',
+        excerpt: '',
+        content: '',
+        image_url: '',
+      }));
+    } catch {
+      // Error toast is shown by handleCreateSubmission; keep user's text in the form
+    } finally {
+      setPublishing(false);
+    }
+  };
+
+  const pfp = getPhotoUrl(currentUser);
+
+  return (
+    <main className="wrap page vault-page">
+      <div className="vault-top-row">
+        <a href="#top" className="btn small" onClick={(e) => { e.preventDefault(); onBack(); }}>
+          ← Back
+        </a>
+        <button type="button" className="btn small" onClick={onLogout}>
+          Log out
+        </button>
+      </div>
+
+      <section className="vault-hero">
+        <div className="vault-pass">
+          <div className="vault-pass-top">
+            <div className="vault-av">
+              {pfp ? (
+                <img src={pfp} alt={currentUser.name} onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+              ) : (
+                <span>{currentUser.name.charAt(0)}</span>
+              )}
+            </div>
+            <div className="vault-id">
+              <span className="chip gold-chip">
+                {currentUser.qt_emoji || '✨'} Verified · ID #{currentUser.id}
+              </span>
+              <h2>Welcome, {currentUser.name.split(' ')[0]}!</h2>
+              <p>
+                {[
+                  currentUser.class ? `Class ${currentUser.class}` : '',
+                  currentUser.section || '',
+                  currentUser.house ? `${currentUser.house} House` : '',
+                  currentUser.roll_no ? `Roll ${String(currentUser.roll_no).replace(/\.0$/, '')}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn solid small vault-profile-cta"
+            onClick={() => onOpenProfile(currentUser)}
+          >
+            My Cosmic Page ↗
+          </button>
+        </div>
+      </section>
+
+      <div className="vault-tabs" role="tablist" aria-label="Exclusive content sections">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'confessions'}
+          className={`vtab ${tab === 'confessions' ? 'on' : ''}`}
+          onClick={() => setTab('confessions')}
+        >
+          🤫 Confessions ({confessions.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'submit'}
+          className={`vtab ${tab === 'submit' ? 'on' : ''}`}
+          onClick={() => setTab('submit')}
+        >
+          🎨 Post Work ({myWorks.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'wrapped'}
+          className={`vtab ${tab === 'wrapped' ? 'on' : ''}`}
+          onClick={() => setTab('wrapped')}
+        >
+          📊 Wrapped
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'activity'}
+          className={`vtab ${tab === 'activity' ? 'on' : ''}`}
+          onClick={() => setTab('activity')}
+        >
+          ⚡ Live Feed ({activityLogs.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'edit'}
+          className={`vtab vtab-wide ${tab === 'edit' ? 'on' : ''}`}
+          onClick={() => setTab('edit')}
+        >
+          ✍️ Edit My Profile Card
+        </button>
+      </div>
+
+      {/* TAB 1: 100% Anonymous Confessions + Direct Submission Form */}
+      {tab === 'confessions' && (
+        <section className="vault-sec">
+          <div className="vault-sec-head">
+            <div>
+              <h3>Anonymous Confessions</h3>
+              <p className="sub">
+                Members-only wall. Your name, house, and profile are never shown on the website or linked to your profile page.
+              </p>
+            </div>
+          </div>
+
+          <form className="edit-form confess-form" onSubmit={handlePostConfession}>
+            <div className="field">
+              <label htmlFor="confess-title">Title / Topic (Optional)</label>
+              <input
+                id="confess-title"
+                type="text"
+                className="edit-input"
+                placeholder="e.g. Late night Maggi squad, Unsent thank you…"
+                value={confessForm.title}
+                onChange={(e) => setConfessForm({ ...confessForm, title: e.target.value })}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="confess-message">Your Anonymous Confession</label>
+              <textarea
+                id="confess-message"
+                rows={4}
+                required
+                className="edit-input"
+                placeholder="Write something you never said out loud at JNV…"
+                value={confessForm.message}
+                onChange={(e) => setConfessForm({ ...confessForm, message: e.target.value })}
+              />
+            </div>
+
+            <button
+              type="submit"
+              className="btn solid"
+              disabled={postingConfession || !confessForm.message.trim()}
+            >
+              {postingConfession ? 'Posting Anonymously…' : 'Post Anonymously 🤫'}
+            </button>
+          </form>
+
+          {confessions.length === 0 ? (
+            <div className="paper confess-card" style={{ marginTop: 18 }}>
+              <p>No confessions posted yet. Be the first to drop one above!</p>
+            </div>
+          ) : (
+            <div className="confess-grid">
+              {confessions.map((c, idx) => (
+                <ConfessionCard
+                  key={c.id || idx}
+                  confession={c}
+                  number={confessions.length - idx}
+                />
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* TAB 2: Publish Story, Photo, or Creative Work linked to student_id */}
+      {tab === 'submit' && (
+        <section className="vault-sec">
+          <h3>Publish to The Chronicle</h3>
+          <p className="sub">
+            Everything you post here automatically links to your profile ({currentUser.name}).
+          </p>
+
+          <form className="edit-form" onSubmit={handlePublish}>
+            <div className="edit-row">
+              <div className="field">
+                <label>Section</label>
+                <select
+                  className="edit-input"
+                  value={subForm.section}
+                  onChange={(e) => {
+                    const sec = e.target.value;
+                    const defaultCat =
+                      sec === 'creative' ? 'Poem' : sec === 'story' ? 'Campus Life' : 'Campus Corner';
+                    setSubForm({ ...subForm, section: sec, category: defaultCat });
+                  }}
+                >
+                  <option value="creative">Creative Work (Poem, Art, Essay)</option>
+                  <option value="story">Story (Between the Bells)</option>
+                  <option value="photo">Photo Gallery</option>
+                </select>
+              </div>
+
+              <div className="field">
+                <label>Category / Tag</label>
+                <input
+                  type="text"
+                  className="edit-input"
+                  placeholder="e.g. Poem, Sketch, Hostel Stories"
+                  value={subForm.category}
+                  onChange={(e) => setSubForm({ ...subForm, category: e.target.value })}
+                />
+              </div>
+            </div>
+
+            <div className="field">
+              <label>{subForm.section === 'photo' ? 'Photo Caption' : 'Title'}</label>
+              <input
+                type="text"
+                className="edit-input"
+                placeholder={
+                  subForm.section === 'photo'
+                    ? 'e.g. Sunset after evening games'
+                    : 'Give your piece a memorable title…'
+                }
+                value={subForm.section === 'photo' ? subForm.excerpt : subForm.title}
+                onChange={(e) =>
+                  subForm.section === 'photo'
+                    ? setSubForm({ ...subForm, excerpt: e.target.value })
+                    : setSubForm({ ...subForm, title: e.target.value })
+                }
+              />
+            </div>
+
+            <div className="edit-row">
+              <div className="field">
+                <label>Image URL {subForm.section === 'photo' ? '(Required for photos)' : '(Optional)'}</label>
+                <input
+                  type="url"
+                  className="edit-input"
+                  placeholder="https://..."
+                  value={subForm.image_url}
+                  onChange={(e) => setSubForm({ ...subForm, image_url: e.target.value })}
+                />
+              </div>
+
+              <div className="field">
+                <label>Card Accent Color</label>
+                <select
+                  className="edit-input"
+                  value={subForm.color_class}
+                  onChange={(e) => setSubForm({ ...subForm, color_class: e.target.value })}
+                >
+                  <option value="c1">Royal Blue</option>
+                  <option value="c2">Crimson Red</option>
+                  <option value="c3">Emerald Green</option>
+                  <option value="c4">Violet</option>
+                  <option value="c5">Amber Gold</option>
+                  <option value="c6">Teal</option>
+                </select>
+              </div>
+            </div>
+
+            {subForm.section !== 'photo' && (
+              <>
+                <div className="field">
+                  <label>Short Summary / Excerpt</label>
+                  <input
+                    type="text"
+                    className="edit-input"
+                    placeholder="A 1-line hook shown on the magazine card…"
+                    value={subForm.excerpt}
+                    onChange={(e) => setSubForm({ ...subForm, excerpt: e.target.value })}
+                  />
+                </div>
+
+                <div className="field">
+                  <label>Full Story, Poem, or Essay</label>
+                  <textarea
+                    rows={5}
+                    className="edit-input"
+                    placeholder="Write your full piece here…"
+                    value={subForm.content}
+                    onChange={(e) => setSubForm({ ...subForm, content: e.target.value })}
+                  />
+                </div>
+              </>
+            )}
+
+            <button type="submit" className="btn solid" disabled={publishing}>
+              {publishing ? 'Publishing…' : 'Publish Under My Name ✨'}
+            </button>
+          </form>
+
+          {myWorks.length > 0 && (
+            <div style={{ marginTop: 28 }}>
+              <h4>Your Published Works ({myWorks.length})</h4>
+              <div className="log-list" style={{ marginTop: 12 }}>
+                {myWorks.map((w) => (
+                  <div className="log-item" key={w.id}>
+                    <div className="log-main">
+                      <strong>{w.title || w.excerpt || 'Untitled'}</strong>
+                      <small>
+                        {w.section.toUpperCase()}{w.category ? ` · ${w.category}` : ''}
+                      </small>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn small"
+                      onClick={() => onOpenProfile(currentUser)}
+                    >
+                      On Profile
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* TAB 3: Batch Wrapped */}
+      {tab === 'wrapped' && (
+        <section className="vault-sec">
+          <h3>Batch of 2025–26 · By the Numbers</h3>
+          <p className="sub">Live breakdown computed from all {stats.total} student records.</p>
+
+          <div className="stat-grid">
+            <div className="stat-box">
+              <strong>{stats.total}</strong>
+              <span>Total Classmates</span>
+            </div>
+            <div className="stat-box">
+              <strong>{stats.maths} / {stats.bio}</strong>
+              <span>Maths vs. Bio</span>
+            </div>
+            <div className="stat-box">
+              <strong>{stats.engineers} / {stats.doctors}</strong>
+              <span>Engineers / Doctors</span>
+            </div>
+            <div className="stat-box">
+              <strong>{stats.maggieMentions}×</strong>
+              <span>Maggi Mentions 🍜</span>
+            </div>
+          </div>
+
+          <div className="house-breakdown">
+            <h4>House Roster</h4>
+            {stats.houseCounts.map((h) => {
+              const pct = stats.total ? Math.round((h.count / stats.total) * 100) : 0;
+              return (
+                <div className="hbar-row" key={h.name}>
+                  <div className="hbar-lbl">
+                    <strong>{h.name} House</strong>
+                    <span>{h.count} students</span>
+                  </div>
+                  <div className="hbar-track">
+                    <div className="hbar-fill" style={{ width: `${Math.max(8, pct * 2.5)}%` }} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* TAB 4: Live Activity Feed */}
+      {tab === 'activity' && (
+        <section className="vault-sec">
+          <h3>Live Yearbook Updates</h3>
+          <p className="sub">Recent changes recorded in the batch chronicle.</p>
+
+          {activityLogs.length === 0 ? (
+            <div className="paper confess-card">
+              <p>No activity logs synced yet.</p>
+            </div>
+          ) : (
+            <div className="log-list">
+              {activityLogs.map((log, i) => {
+                const fields = log.changed_fields ? Object.keys(log.changed_fields) : [];
+                const matched = students.find(
+                  (s) => clean(s.name).toLowerCase() === clean(log.student_name).toLowerCase()
+                );
+                return (
+                  <div className="log-item" key={log.id || i}>
+                    <div className="log-main">
+                      <strong>{log.student_name}</strong>
+                      <small>
+                        {[log.house, log.roll_no ? `Roll ${log.roll_no}` : '', formatTimeAgo(log.updated_at)]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </small>
+                      {fields.length > 0 && (
+                        <div className="log-tags">
+                          {fields.slice(0, 5).map((f) => (
+                            <span key={f} className="chip">
+                              {f.replace(/_/g, ' ')}
+                            </span>
+                          ))}
+                          {fields.length > 5 && <span className="chip">+{fields.length - 5} more</span>}
+                        </div>
+                      )}
+                    </div>
+                    {matched && (
+                      <button
+                        type="button"
+                        className="btn small"
+                        onClick={() => onOpenProfile(matched)}
+                      >
+                        View
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* TAB 5: Edit My Profile Card */}
+      {tab === 'edit' && (
+        <section className="vault-sec">
+          <h3>Update Your Yearbook Card</h3>
+          <p className="sub">Changes appear immediately on your cosmic profile page.</p>
+
+          <form className="edit-form" onSubmit={handleSave}>
+            <div className="field">
+              <label>Bio</label>
+              <textarea
+                rows={3}
+                className="edit-input"
+                value={form.bio}
+                onChange={(e) => setForm({ ...form, bio: e.target.value })}
+                placeholder="Write a short bio about yourself…"
+              />
+            </div>
+
+            <div className="edit-row">
+              <div className="field">
+                <label>Favourite Quote</label>
+                <input
+                  type="text"
+                  className="edit-input"
+                  value={form.favourite_quote}
+                  onChange={(e) => setForm({ ...form, favourite_quote: e.target.value })}
+                />
+              </div>
+              <div className="field">
+                <label>Favourite Song</label>
+                <input
+                  type="text"
+                  className="edit-input"
+                  value={form.favourite_song}
+                  onChange={(e) => setForm({ ...form, favourite_song: e.target.value })}
+                />
+              </div>
+            </div>
+
+            <div className="edit-row">
+              <div className="field">
+                <label>YouTube Link (yt_link)</label>
+                <input
+                  type="url"
+                  className="edit-input"
+                  placeholder="https://youtu.be/..."
+                  value={form.yt_link}
+                  onChange={(e) => setForm({ ...form, yt_link: e.target.value })}
+                />
+              </div>
+              <div className="field">
+                <label>Start Timestamp (yt_time)</label>
+                <input
+                  type="text"
+                  className="edit-input"
+                  placeholder="e.g. 1:33"
+                  value={form.yt_time}
+                  onChange={(e) => setForm({ ...form, yt_time: e.target.value })}
+                />
+              </div>
+            </div>
+
+            <div className="edit-row">
+              <div className="field">
+                <label>Future Goal</label>
+                <input
+                  type="text"
+                  className="edit-input"
+                  value={form.future_goal}
+                  onChange={(e) => setForm({ ...form, future_goal: e.target.value })}
+                />
+              </div>
+              <div className="field">
+                <label>Instagram Handle</label>
+                <input
+                  type="text"
+                  className="edit-input"
+                  value={form.instagram}
+                  onChange={(e) => setForm({ ...form, instagram: e.target.value })}
+                />
+              </div>
+            </div>
+
+            <div className="field">
+              <label>One More Thing — Title (Shown on Your Profile)</label>
+              <input
+                type="text"
+                className="edit-input"
+                value={form.anything_else}
+                onChange={(e) => setForm({ ...form, anything_else: e.target.value })}
+              />
+            </div>
+
+            <div className="field">
+              <label>One More Thing — Note (Shown on Your Profile)</label>
+              <textarea
+                rows={3}
+                className="edit-input"
+                value={form.anything_else_brief}
+                onChange={(e) => setForm({ ...form, anything_else_brief: e.target.value })}
+              />
+            </div>
+
+            <button type="submit" className="btn solid" disabled={saving}>
+              {saving ? 'Saving…' : 'Save Changes ✨'}
+            </button>
+          </form>
+        </section>
+      )}
+    </main>
+  );
+}

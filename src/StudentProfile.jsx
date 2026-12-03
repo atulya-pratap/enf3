@@ -1,0 +1,1611 @@
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import './StudentProfile.css';
+
+const PROFILE_FONTS =
+  'https://fonts.googleapis.com/css2?family=Caveat:wght@600&family=Playfair+Display:ital,wght@0,600;1,500&family=Poppins:wght@300;400;500;600&display=swap';
+
+const clean = (v) => (v === null || v === undefined ? '' : String(v).trim());
+
+const getPhotoUrl = (p) => {
+  const u = p?.image_url || p?.photo_url || p?.avatar_url || p?.photo || p?.image;
+  return typeof u === 'string' && u.trim() !== '' ? u.trim() : null;
+};
+
+const getRoll = (p) => {
+  const r = p?.roll_no ?? p?.roll ?? p?.rollNo ?? p?.roll_number;
+  if (r === null || r === undefined || String(r).trim() === '') return null;
+  const n = Number(r);
+  return Number.isFinite(n) ? String(Math.trunc(n)) : String(r).trim();
+};
+
+const getInitials = (name) => {
+  const parts = clean(name).split(/\s+/).filter(Boolean);
+  if (!parts.length) return '?';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+};
+
+const parseInstagram = (raw) => {
+  const s = clean(raw);
+  if (!s || /^none$/i.test(s) || /^null$/i.test(s)) return null;
+  const handle = s
+    .replace(/^https?:\/\/(www\.)?instagram\.com\//i, '')
+    .replace(/^(www\.)?instagram\.com\//i, '')
+    .replace(/^@+/, '')
+    .replace(/\/+$/, '')
+    .split('?')[0]
+    .trim();
+  if (!handle || /^none$/i.test(handle)) return null;
+  return { handle: `@${handle}`, url: `https://instagram.com/${encodeURIComponent(handle)}` };
+};
+
+const extractYouTubeId = (raw) => {
+  const s = clean(raw);
+  if (!s) return null;
+  const m = s.match(
+    /(?:youtu\.be\/|youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|v\/|shorts\/))([A-Za-z0-9_-]{11})/
+  );
+  if (m) return m[1];
+  if (/^[A-Za-z0-9_-]{11}$/.test(s)) return s;
+  return null;
+};
+
+const parseYtTime = (raw) => {
+  const s = clean(raw);
+  if (!s) return 0;
+  if (/^\d+$/.test(s)) return parseInt(s, 10);
+  const parts = s.split(':').map((p) => parseInt(p.trim(), 10));
+  if (parts.some((n) => Number.isNaN(n))) return 0;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return 0;
+};
+
+const splitItems = (raw, allowSlash = false) => {
+  const s = clean(raw).replace(/,+$/, '');
+  if (!s) return [];
+  const pattern = allowSlash ? /[,/](?![^()]*\))/ : /,(?![^()]*\))/;
+  return s
+    .split(pattern)
+    .map((x) => x.trim())
+    .filter(Boolean);
+};
+
+const splitAchievements = (raw) => {
+  const s = clean(raw);
+  if (!s) return [];
+  if (s.includes(',')) return splitItems(s);
+  if (/\s+and\s+/i.test(s) && s.length < 70) {
+    return s.split(/\s+and\s+/i).map((x) => x.trim()).filter(Boolean);
+  }
+  return [s];
+};
+
+const hashSeed = (str) => {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0;
+  return h;
+};
+
+const fmtTime = (sec) => {
+  const s = Math.max(0, Math.floor(sec || 0));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${rem < 10 ? '0' : ''}${rem}`;
+};
+
+export default function StudentProfile({
+  person,
+  index,
+  total,
+  theme,
+  currentUser,
+  isAdmin = false,
+  nicknames = [],
+  submissions = [],
+  onAddNickname,
+  onDeleteNickname,
+  onToggleTheme,
+  onOpenMyProfile,
+  onOpenVault,
+  onOpenPeople,
+  onOpenLogin,
+  onLogout,
+  onBack,
+  onStep,
+}) {
+  const canvasRef = useRef(null);
+  const avatarRef = useRef(null);
+  const termRef = useRef(null);
+  const userMenuRef = useRef(null);
+
+  const [progress, setProgress] = useState(0);
+  const [imgFailed, setImgFailed] = useState(false);
+  const [topPfpBad, setTopPfpBad] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [pfpOpen, setPfpOpen] = useState(false);
+  const [flipped, setFlipped] = useState(false);
+  const [typedDream, setTypedDream] = useState('');
+  const [termVisible, setTermVisible] = useState(false);
+
+  const [nicknameInput, setNicknameInput] = useState('');
+  const [savingNickname, setSavingNickname] = useState(false);
+
+  const [wallNotes, setWallNotes] = useState([]);
+  const [noteText, setNoteText] = useState('');
+
+  // Dynamic YouTube link & timestamp from Supabase columns (yt_link, yt_time)
+  const ytVideoId = useMemo(() => extractYouTubeId(person.yt_link), [person.yt_link]);
+  const startSec = useMemo(() => {
+    const parsed = parseYtTime(person.yt_time);
+    return parsed > 0 ? parsed : ytVideoId ? 0 : 30;
+  }, [person.yt_time, ytVideoId]);
+  const defaultDur = Math.max(210, startSec + 60);
+
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [songStatus, setSongStatus] = useState('');
+  const [songPos, setSongPos] = useState(startSec);
+  const [songDur, setSongDur] = useState(defaultDur);
+  const ytPlayerRef = useRef(null);
+  const ytReadyRef = useRef(false);
+  const pendingPlayRef = useRef(false);
+  const startedOnceRef = useRef(false);
+
+  const studentKey = clean(person.id ?? person.name ?? 'student');
+  const defaultVibes = useMemo(() => {
+    if (clean(person.name).toLowerCase() === 'riya rai') {
+      return { heart: 55, sparkle: 33, rocket: 17, noodle: 23 };
+    }
+    const h = hashSeed(studentKey);
+    return {
+      heart: 18 + (h % 45),
+      sparkle: 12 + ((h >> 3) % 34),
+      rocket: 7 + ((h >> 6) % 22),
+      noodle: 9 + ((h >> 9) % 26),
+    };
+  }, [person.name, studentKey]);
+
+  const [vibes, setVibes] = useState(defaultVibes);
+  const [poppedKey, setPoppedKey] = useState(null);
+
+  // All stories, photos & creative works created by this student
+  const studentWorks = useMemo(
+    () => submissions.filter((item) => String(item.student_id) === String(person.id)),
+    [submissions, person.id]
+  );
+
+  // All anonymous nicknames given to this student
+  const studentNicknames = useMemo(
+    () => nicknames.filter((n) => String(n.target_student_id) === String(person.id)),
+    [nicknames, person.id]
+  );
+
+  useEffect(() => {
+    if (!document.querySelector(`link[href="${PROFILE_FONTS}"]`)) {
+      const l = document.createElement('link');
+      l.rel = 'stylesheet';
+      l.href = PROFILE_FONTS;
+      document.head.appendChild(l);
+    }
+  }, []);
+
+  useEffect(() => {
+    setTopPfpBad(false);
+  }, [currentUser?.id, currentUser?.photo_url]);
+
+  useEffect(() => {
+    if (!userMenuOpen) return undefined;
+    const onPointer = (e) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target)) {
+        setUserMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointer);
+    return () => document.removeEventListener('pointerdown', onPointer);
+  }, [userMenuOpen]);
+
+  const songLabel = clean(person.favourite_song) || (ytVideoId ? 'Favourite Track' : '');
+
+  useEffect(() => {
+    window.scrollTo({ top: 0 });
+    setImgFailed(false);
+    setPfpOpen(false);
+    setUserMenuOpen(false);
+    setFlipped(false);
+    setTypedDream('');
+    setTermVisible(false);
+    setIsPlaying(false);
+    setSongPos(startSec);
+    setSongDur(defaultDur);
+    setSongStatus(songLabel ? `Paused • ${songLabel}` : '');
+    setNicknameInput('');
+    setNoteText('');
+    pendingPlayRef.current = false;
+    startedOnceRef.current = false;
+
+    try {
+      const savedVibes = JSON.parse(localStorage.getItem(`jnv-vibes-${studentKey}`) || 'null');
+      setVibes(savedVibes ? { ...defaultVibes, ...savedVibes } : defaultVibes);
+    } catch {
+      setVibes(defaultVibes);
+    }
+
+    try {
+      const savedNotes = JSON.parse(localStorage.getItem(`jnv-wall-notes-${studentKey}`) || '[]');
+      setWallNotes(Array.isArray(savedNotes) ? savedNotes : []);
+    } catch {
+      setWallNotes([]);
+    }
+  }, [studentKey, defaultVibes, songLabel, startSec, defaultDur]);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      const tag = document.activeElement?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.key === 'Escape') {
+        if (userMenuOpen) setUserMenuOpen(false);
+        else if (pfpOpen) setPfpOpen(false);
+        else onBack();
+      } else if (!pfpOpen && !userMenuOpen && total > 1) {
+        if (e.key === 'ArrowRight') onStep(1);
+        if (e.key === 'ArrowLeft') onStep(-1);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [pfpOpen, userMenuOpen, onBack, onStep, total]);
+
+  useEffect(() => {
+    document.body.style.overflow = pfpOpen ? 'hidden' : '';
+    return () => {
+      document.body.style.overflow = '';
+    };
+  }, [pfpOpen]);
+
+  useEffect(() => {
+    const onScroll = () => {
+      const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+      setProgress(Math.min(100, Math.max(0, (window.scrollY / max) * 100)));
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  useEffect(() => {
+    const cv = canvasRef.current;
+    if (!cv) return undefined;
+    const cx = cv.getContext('2d');
+    let W = 0;
+    let H = 0;
+    let stars = [];
+    let raf = 0;
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    const resize = () => {
+      const d = window.devicePixelRatio || 1;
+      W = cv.width = window.innerWidth * d;
+      H = cv.height = window.innerHeight * d;
+      stars = Array.from({ length: 70 }, () => ({
+        x: Math.random() * W,
+        y: Math.random() * H,
+        r: (Math.random() * 1.4 + 0.4) * d,
+        p: Math.random() * 6.283,
+        s: Math.random() * 0.02 + 0.005,
+      }));
+    };
+
+    const draw = (t) => {
+      cx.clearRect(0, 0, W, H);
+      const starRgb = theme === 'dark' ? '255,255,255' : '124,100,220';
+      for (const s of stars) {
+        const a = 0.25 + 0.75 * Math.abs(Math.sin(s.p + t * s.s * 0.06));
+        cx.fillStyle = `rgba(${starRgb},${a * 0.85})`;
+        cx.beginPath();
+        cx.arc(s.x, s.y, s.r, 0, 6.283);
+        cx.fill();
+      }
+      if (!reduced) raf = requestAnimationFrame(draw);
+    };
+
+    resize();
+    window.addEventListener('resize', resize);
+    raf = requestAnimationFrame(draw);
+    return () => {
+      window.removeEventListener('resize', resize);
+      cancelAnimationFrame(raf);
+    };
+  }, [theme]);
+
+  useEffect(() => {
+    const nodes = document.querySelectorAll('.sp-page .rv');
+    if (!('IntersectionObserver' in window)) {
+      nodes.forEach((el) => el.classList.add('in'));
+      setTermVisible(true);
+      return undefined;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((en) => {
+          if (en.isIntersecting) {
+            en.target.classList.add('in');
+            if (en.target === termRef.current) setTermVisible(true);
+            io.unobserve(en.target);
+          }
+        });
+      },
+      { threshold: 0.12 }
+    );
+    nodes.forEach((el) => io.observe(el));
+    return () => io.disconnect();
+  }, [studentKey, studentWorks.length]);
+
+  const dreamText = clean(person.future_goal) || 'Making my mark in the world';
+  useEffect(() => {
+    if (!termVisible) return undefined;
+    let idx = 0;
+    let timer = 0;
+    const step = () => {
+      if (idx <= dreamText.length) {
+        setTypedDream(dreamText.slice(0, idx++));
+        timer = window.setTimeout(step, 70);
+      }
+    };
+    step();
+    return () => clearTimeout(timer);
+  }, [termVisible, dreamText]);
+
+  // YouTube IFrame setup for ANY student who has a yt_link
+  useEffect(() => {
+    if (!ytVideoId) return undefined;
+
+    const initPlayer = () => {
+      const mountEl = document.getElementById('sp-yt-player');
+      if (!window.YT || !window.YT.Player || !mountEl) return;
+
+      ytPlayerRef.current = new window.YT.Player('sp-yt-player', {
+        videoId: ytVideoId,
+        playerVars: {
+          autoplay: 0,
+          controls: 0,
+          disablekb: 1,
+          fs: 0,
+          modestbranding: 1,
+          rel: 0,
+          playsinline: 1,
+          start: startSec,
+        },
+        events: {
+          onReady: () => {
+            ytReadyRef.current = true;
+            const d = ytPlayerRef.current.getDuration();
+            if (d > 0) setSongDur(d);
+            if (pendingPlayRef.current) {
+              pendingPlayRef.current = false;
+              startedOnceRef.current = true;
+              ytPlayerRef.current.seekTo(startSec, true);
+              ytPlayerRef.current.playVideo();
+            }
+          },
+          onStateChange: (e) => {
+            if (e.data === window.YT.PlayerState.PLAYING) {
+              setIsPlaying(true);
+              setSongStatus(`Playing • ${songLabel}`);
+            } else if (e.data === window.YT.PlayerState.PAUSED) {
+              setIsPlaying(false);
+              setSongStatus(`Paused • ${songLabel}`);
+            } else if (e.data === window.YT.PlayerState.BUFFERING) {
+              setSongStatus(`Loading… • ${songLabel}`);
+            } else if (e.data === window.YT.PlayerState.ENDED) {
+              setIsPlaying(false);
+              setSongPos(startSec);
+              setSongStatus(`Paused • ${songLabel}`);
+            }
+          },
+          onError: () => {
+            setIsPlaying(false);
+            setSongStatus('Stream blocked on embed');
+          },
+        },
+      });
+    };
+
+    if (window.YT && window.YT.Player) {
+      initPlayer();
+    } else {
+      window.onYouTubeIframeAPIReady = initPlayer;
+      if (!document.querySelector('script[src="https://www.youtube.com/iframe_api"]')) {
+        const tag = document.createElement('script');
+        tag.src = 'https://www.youtube.com/iframe_api';
+        document.head.appendChild(tag);
+      }
+    }
+
+    return () => {
+      try {
+        ytPlayerRef.current?.destroy?.();
+      } catch {}
+      ytPlayerRef.current = null;
+      ytReadyRef.current = false;
+    };
+  }, [ytVideoId, startSec, songLabel]);
+
+  useEffect(() => {
+    if (!isPlaying) return undefined;
+    const id = window.setInterval(() => {
+      if (ytVideoId && ytReadyRef.current && ytPlayerRef.current?.getCurrentTime) {
+        setSongPos(ytPlayerRef.current.getCurrentTime());
+        const d = ytPlayerRef.current.getDuration();
+        if (d > 0) setSongDur(d);
+      } else {
+        setSongPos((prev) => (prev + 0.25 >= songDur ? 0 : prev + 0.25));
+      }
+    }, 250);
+    return () => clearInterval(id);
+  }, [isPlaying, ytVideoId, songDur]);
+
+  const handleTogglePlay = () => {
+    if (ytVideoId) {
+      if (!ytReadyRef.current || !ytPlayerRef.current) {
+        pendingPlayRef.current = !pendingPlayRef.current;
+        setSongStatus(pendingPlayRef.current ? `Loading… • ${songLabel}` : `Paused • ${songLabel}`);
+        return;
+      }
+      const st = ytPlayerRef.current.getPlayerState();
+      if (st === window.YT.PlayerState.PLAYING) {
+        ytPlayerRef.current.pauseVideo();
+      } else {
+        if (!startedOnceRef.current) {
+          startedOnceRef.current = true;
+          ytPlayerRef.current.seekTo(startSec, true);
+        }
+        ytPlayerRef.current.playVideo();
+      }
+      return;
+    }
+
+    setIsPlaying((prev) => {
+      const next = !prev;
+      setSongStatus(`${next ? 'Playing' : 'Paused'} • ${songLabel}`);
+      return next;
+    });
+  };
+
+  const handleTrackSeek = (e) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    const target = ratio * songDur;
+    setSongPos(target);
+    if (ytVideoId && ytReadyRef.current && ytPlayerRef.current) {
+      startedOnceRef.current = true;
+      ytPlayerRef.current.seekTo(target, true);
+      ytPlayerRef.current.playVideo();
+    } else {
+      setIsPlaying(true);
+      setSongStatus(`Playing • ${songLabel}`);
+    }
+  };
+
+  const handleAvatarTap = () => {
+    const av = avatarRef.current;
+    if (av) {
+      for (let i = 0; i < 12; i++) {
+        const s = document.createElement('span');
+        s.className = 'sp-spark';
+        s.textContent = ['✨', '🤍', '💙'][i % 3];
+        av.appendChild(s);
+        const a = (i / 12) * 6.283;
+        const d = 70 + Math.random() * 50;
+        s.animate(
+          [
+            { transform: 'translate(-50%,-50%) scale(.4)', opacity: 1 },
+            {
+              transform: `translate(calc(-50% + ${Math.cos(a) * d}px),calc(-50% + ${Math.sin(a) * d}px)) scale(1.2)`,
+              opacity: 0,
+            },
+          ],
+          { duration: 900, easing: 'ease-out' }
+        ).onfinish = () => s.remove();
+      }
+    }
+    if (photoUrl && !imgFailed) {
+      setPfpOpen(true);
+    }
+  };
+
+  const handleVibeClick = (e, key, emoji) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const cx0 = rect.left + rect.width / 2;
+    const cy0 = rect.top + rect.height / 2;
+    const pool = [emoji, '✨', '⭐', '✦', emoji];
+
+    for (let i = 0; i < 16; i++) {
+      const p = document.createElement('span');
+      p.className = 'sp-particle';
+      p.textContent = pool[i % pool.length];
+      p.style.left = `${cx0}px`;
+      p.style.top = `${cy0}px`;
+      document.body.appendChild(p);
+      const angle = -Math.PI / 2 + (Math.random() - 0.5) * 2.4;
+      const dist = 90 + Math.random() * 150;
+      const dx = Math.cos(angle) * dist + (Math.random() - 0.5) * 60;
+      const dy = Math.sin(angle) * dist - 30;
+      const rot = (Math.random() - 0.5) * 80;
+      p.animate(
+        [
+          { transform: 'translate(-50%,-50%) scale(.4) rotate(0deg)', opacity: 1 },
+          {
+            transform: `translate(calc(-50% + ${dx}px),calc(-50% + ${dy}px)) scale(1.25) rotate(${rot}deg)`,
+            opacity: 0,
+          },
+        ],
+        { duration: 950 + Math.random() * 450, easing: 'cubic-bezier(.16,.84,.44,1)' }
+      ).onfinish = () => p.remove();
+    }
+
+    setPoppedKey(key);
+    window.setTimeout(() => setPoppedKey(null), 260);
+    setVibes((prev) => {
+      const next = { ...prev, [key]: (prev[key] || 0) + 1 };
+      try {
+        localStorage.setItem(`jnv-vibes-${studentKey}`, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  const handleNicknameSubmit = async (e) => {
+    e.preventDefault();
+    const trimmed = nicknameInput.trim();
+    if (!currentUser || !trimmed || savingNickname) return;
+
+    setSavingNickname(true);
+    try {
+      await onAddNickname?.(person.id, trimmed);
+      setNicknameInput('');
+    } catch {
+      // Error toast is handled by App.jsx
+    } finally {
+      setSavingNickname(false);
+    }
+  };
+
+  const handleAddNote = (e) => {
+    e.preventDefault();
+    if (!currentUser || !noteText.trim()) return;
+    const entry = {
+      id: Date.now(),
+      authorId: currentUser.id,
+      author: currentUser.name,
+      emoji: currentUser.qt_emoji || '✨',
+      text: noteText.trim(),
+    };
+    const updated = [entry, ...wallNotes];
+    setWallNotes(updated);
+    setNoteText('');
+    try {
+      localStorage.setItem(`jnv-wall-notes-${studentKey}`, JSON.stringify(updated));
+    } catch {}
+  };
+
+  const handleDeleteNote = (noteId) => {
+    const updated = wallNotes.filter((n) => n.id !== noteId);
+    setWallNotes(updated);
+    try {
+      localStorage.setItem(`jnv-wall-notes-${studentKey}`, JSON.stringify(updated));
+    } catch {}
+  };
+
+  const fullName = clean(person.name) || 'Navodayan';
+  const firstName = fullName.split(/\s+/)[0];
+  const photoUrl = getPhotoUrl(person);
+  const cls = clean(person.class);
+  const section = clean(person.section);
+  const roll = getRoll(person);
+  const house = clean(person.house);
+  const insta = parseInstagram(person.instagram);
+
+  // "pfp emoji" revolves around PFP, qt_emoji sits above favourite quote
+  const pfpOrbitEmoji = clean(person['pfp emoji']) || '🌕';
+  const quoteEmoji = clean(person.qt_emoji) || '🌸';
+
+  const bioLines = clean(person.bio)
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const achievements = splitAchievements(person.achievements);
+  const subjects = splitItems(person.favourite_subject, true);
+  const futureGoal = clean(person.future_goal);
+  const hobbies = splitItems(person.hobbies);
+  const interests = splitItems(person.interests);
+
+  const favBook = clean(person.favourite_book);
+  const favMovie = clean(person.favourite_movie);
+  const favSong = clean(person.favourite_song);
+  const favQuote = clean(person.favourite_quote).replace(/^[“"]|[”"]$/g, '');
+  const hiddenTalent = clean(person.hidden_talent);
+
+  const navMeans = clean(person.navodaya_means);
+  const jnvMemory = clean(person.favourite_jnv_memory);
+  const memoryChips =
+    jnvMemory && jnvMemory.includes(',') && jnvMemory.length < 95 ? splitItems(jnvMemory) : [];
+  const willMiss = clean(person.what_i_will_miss);
+  const favTeacher = clean(person.favourite_teacher);
+  const favTeacherReason = clean(person.favourite_teacher_reason);
+  const jnvChanged = clean(person.how_jnv_changed_me);
+
+  const extraTitle = clean(person.anything_else);
+  const extraBrief = clean(person.anything_else_brief);
+
+  const hasAcademics = achievements.length > 0 || subjects.length > 0 || Boolean(futureGoal);
+  const hasInterests = hobbies.length > 0 || interests.length > 0;
+  const hasFavTiles = Boolean(favBook || favMovie || favSong);
+  const hasSongSection = Boolean(favSong || ytVideoId);
+  const hasFavourites = hasFavTiles || hasSongSection || Boolean(favQuote || hiddenTalent);
+  const hasDiaries = Boolean(navMeans || jnvMemory || willMiss || favTeacher || jnvChanged);
+
+  let secCounter = 0;
+  const nextSecNum = () => String(++secCounter).padStart(2, '0');
+
+  const kicker = ['JNV', cls ? `Class ${cls}` : '', house ? `${house} House` : section]
+    .filter(Boolean)
+    .join(' · ');
+
+  const fallbackYtUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(`${songLabel} song`)}`;
+  const directYtUrl = clean(person.yt_link) || fallbackYtUrl;
+  const topUserPfp = currentUser && !topPfpBad ? getPhotoUrl(currentUser) : null;
+
+  return (
+    <div className="sp-page" data-sp-theme={theme}>
+      <i className="sp-pg" style={{ width: `${progress}%` }} />
+
+      {/* Top Navigation Bar: Back | Switcher | Theme Toggle + PFP on Right */}
+      <div className="sp-top-bar">
+        <button type="button" className="sp-pill-btn" onClick={onBack} aria-label="Back to magazine">
+          ← Back
+        </button>
+
+        {total > 1 && (
+          <div className="sp-switcher">
+            <button
+              type="button"
+              className="sp-step-btn"
+              onClick={() => onStep(-1)}
+              aria-label="Previous student"
+            >
+              ‹
+            </button>
+            <span>
+              {index + 1} / {total}
+            </span>
+            <button
+              type="button"
+              className="sp-step-btn"
+              onClick={() => onStep(1)}
+              aria-label="Next student"
+            >
+              ›
+            </button>
+          </div>
+        )}
+
+        <div className="sp-right-actions">
+          <button
+            type="button"
+            className="sp-tg"
+            onClick={onToggleTheme}
+            aria-label="Switch day and night theme"
+            title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          >
+            <span>{theme === 'dark' ? '☀️' : '🌙'}</span>
+          </button>
+
+          {currentUser ? (
+            <div className="sp-user-wrap" ref={userMenuRef}>
+              <button
+                type="button"
+                className={`sp-pfp-btn ${userMenuOpen ? 'open' : ''}`}
+                onClick={() => setUserMenuOpen((o) => !o)}
+                aria-expanded={userMenuOpen}
+                aria-haspopup="menu"
+                aria-label={`${currentUser.name} account menu`}
+                title={currentUser.name}
+              >
+                {topUserPfp ? (
+                  <img
+                    src={topUserPfp}
+                    alt={currentUser.name}
+                    onError={() => setTopPfpBad(true)}
+                  />
+                ) : (
+                  <span>{currentUser.name.charAt(0).toUpperCase()}</span>
+                )}
+                <i className="sp-pfp-dot" aria-hidden="true" />
+              </button>
+
+              {userMenuOpen && (
+                <div className="sp-dropdown" role="menu">
+                  <div className="sp-dd-head">
+                    <div className="sp-dd-av">
+                      {topUserPfp ? (
+                        <img src={topUserPfp} alt="" />
+                      ) : (
+                        <span>{currentUser.name.charAt(0).toUpperCase()}</span>
+                      )}
+                    </div>
+                    <div className="sp-dd-info">
+                      <strong>{currentUser.name}</strong>
+                      <small>
+                        {[
+                          currentUser.house ? `${currentUser.house} House` : '',
+                          currentUser.section ? `XII ${currentUser.section}` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </small>
+                    </div>
+                  </div>
+
+                  <div className="sp-dd-list">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="sp-dd-item"
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        onOpenMyProfile?.();
+                      }}
+                    >
+                      <span className="sp-dd-ico">✨</span>
+                      <span className="sp-dd-txt">
+                        <b>My Cosmic Profile</b>
+                        <small>Open your yearbook page</small>
+                      </span>
+                      <span className="sp-dd-arr">›</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="sp-dd-item"
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        onOpenVault?.('submit');
+                      }}
+                    >
+                      <span className="sp-dd-ico">🎨</span>
+                      <span className="sp-dd-txt">
+                        <b>Post Story / Art</b>
+                        <small>Publish under your profile</small>
+                      </span>
+                      <span className="sp-dd-arr">›</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="sp-dd-item"
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        onOpenVault?.('edit');
+                      }}
+                    >
+                      <span className="sp-dd-ico">✍️</span>
+                      <span className="sp-dd-txt">
+                        <b>Edit My Card</b>
+                        <small>Bio, quote, song &amp; confession</small>
+                      </span>
+                      <span className="sp-dd-arr">›</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="sp-dd-item"
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        onOpenVault?.('confessions');
+                      }}
+                    >
+                      <span className="sp-dd-ico">🔐</span>
+                      <span className="sp-dd-txt">
+                        <b>Batch Vault</b>
+                        <small>Confessions, Wrapped &amp; feed</small>
+                      </span>
+                      <span className="sp-dd-arr">›</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="sp-dd-item"
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        onOpenPeople?.();
+                      }}
+                    >
+                      <span className="sp-dd-ico">🎓</span>
+                      <span className="sp-dd-txt">
+                        <b>All Classmates</b>
+                        <small>Browse the whole batch</small>
+                      </span>
+                      <span className="sp-dd-arr">›</span>
+                    </button>
+                  </div>
+
+                  <div className="sp-dd-foot">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="sp-dd-item sp-dd-out"
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        onLogout?.();
+                      }}
+                    >
+                      <span className="sp-dd-ico">🚪</span>
+                      <span className="sp-dd-txt">
+                        <b>Log Out</b>
+                        <small>Sign out of {currentUser.name.split(' ')[0]}</small>
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <button type="button" className="sp-pill-btn sp-login-pill" onClick={onOpenLogin}>
+              Login
+            </button>
+          )}
+        </div>
+      </div>
+
+      <canvas ref={canvasRef} className="sp-sky" />
+      <div className="sp-orb sp-o1" />
+      <div className="sp-orb sp-o2" />
+
+      <main className="sp-main">
+        {/* Hero */}
+        <header className="sp-hero">
+          <div
+            ref={avatarRef}
+            className="sp-av"
+            role="button"
+            tabIndex={0}
+            title={photoUrl && !imgFailed ? 'Tap to view photo ✨' : 'Tap for sparkles ✨'}
+            aria-label={`Tap to interact with ${fullName}'s avatar`}
+            onClick={handleAvatarTap}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                handleAvatarTap();
+              }
+            }}
+          >
+            {/* Revolving pfp emoji around the avatar */}
+            <div className="sp-orbit" aria-hidden="true">
+              <span className="sp-orbit-em">{pfpOrbitEmoji}</span>
+            </div>
+            <div className="sp-ring" />
+            <div className="sp-face">
+              <span>{getInitials(fullName)}</span>
+              {photoUrl && !imgFailed && (
+                <img src={photoUrl} alt={fullName} onError={() => setImgFailed(true)} />
+              )}
+            </div>
+            <div className="sp-hb">🤍</div>
+          </div>
+
+          <p className="sp-kick">{kicker}</p>
+          <h1>{fullName}</h1>
+
+          {insta && (
+            <a className="sp-ig" href={insta.url} target="_blank" rel="noopener noreferrer">
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+              >
+                <rect x="3" y="3" width="18" height="18" rx="5" />
+                <circle cx="12" cy="12" r="4" />
+                <circle cx="17.5" cy="6.5" r=".7" fill="currentColor" />
+              </svg>
+              {insta.handle}
+            </a>
+          )}
+
+          <p className="sp-cue">scroll ↓</p>
+        </header>
+
+        {/* 01: Intro & Academic Identity Grid */}
+        <section className="rv">
+          <h2>
+            <b>{nextSecNum()}</b>Hello, I’m {firstName}
+          </h2>
+
+          {bioLines.length > 0 && (
+            <div className="sp-card sp-bio">
+              <p className="sp-hand">{bioLines[0]}</p>
+              {bioLines.slice(1).map((line, idx) => (
+                <React.Fragment key={idx}>
+                  <p className="sp-sep">✦</p>
+                  <p className="sp-serif">{line}</p>
+                </React.Fragment>
+              ))}
+            </div>
+          )}
+
+          <div className="sp-grid">
+            <div className="sp-card sp-tile">
+              <em>🎓</em>
+              <small>Class</small>
+              <strong>{cls || '12'}</strong>
+            </div>
+            <div className="sp-card sp-tile">
+              <em>∑</em>
+              <small>Section</small>
+              <strong>{section || '—'}</strong>
+            </div>
+            <div className="sp-card sp-tile">
+              <em>🔖</em>
+              <small>Roll No.</small>
+              <strong>{roll || '—'}</strong>
+            </div>
+            <div className="sp-card sp-tile">
+              <em>🏔️</em>
+              <small>House</small>
+              <strong>{house || 'JNV'}</strong>
+            </div>
+          </div>
+        </section>
+
+        {/* 02: Academics & Dreams */}
+        {hasAcademics && (
+          <section className="rv">
+            <h2>
+              <b>{nextSecNum()}</b>Academics &amp; Dreams
+            </h2>
+
+            {(achievements.length > 0 || subjects.length > 0) && (
+              <div className="sp-card">
+                {achievements.length > 0 && (
+                  <>
+                    <span className="sp-lb">Achievements</span>
+                    <div className="sp-chips">
+                      {achievements.map((a, i) => (
+                        <span className="sp-chip sp-gold" key={i}>
+                          🏆 {a}
+                        </span>
+                      ))}
+                    </div>
+                  </>
+                )}
+                {subjects.length > 0 && (
+                  <>
+                    <span
+                      className="sp-lb"
+                      style={achievements.length > 0 ? { marginTop: 16 } : undefined}
+                    >
+                      Favourite subjects
+                    </span>
+                    <div className="sp-chips">
+                      {subjects.map((s, i) => (
+                        <span className="sp-chip" key={i}>
+                          📚 {s}
+                        </span>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {futureGoal && (
+              <div className="sp-cosmic-card sp-goal-card">
+                <svg className="sp-goal-bg" viewBox="0 0 140 120" fill="none" aria-hidden="true">
+                  <circle
+                    cx="105"
+                    cy="42"
+                    r="24"
+                    stroke="currentColor"
+                    strokeWidth="1"
+                    strokeDasharray="3 3"
+                    opacity=".35"
+                  />
+                  <circle cx="105" cy="42" r="4.5" fill="currentColor" opacity=".35" />
+                  <circle cx="76" cy="70" r="2.5" fill="currentColor" opacity=".3" />
+                  <circle cx="44" cy="102" r="3.5" fill="currentColor" opacity=".3" />
+                  <line
+                    x1="44"
+                    y1="102"
+                    x2="105"
+                    y2="42"
+                    stroke="currentColor"
+                    strokeWidth="1"
+                    opacity=".28"
+                  />
+                </svg>
+                <div className="sp-goal-top">
+                  <span className="sp-goal-pill">
+                    <i />
+                    FUTURE GOAL
+                  </span>
+                  <span className="sp-goal-code">&lt;dream.build /&gt;</span>
+                </div>
+                <h3 className="sp-goal-title">{futureGoal}</h3>
+                <p className="sp-goal-desc">
+                  Turning Navodaya grit, curiosity, and ambition into reality.
+                </p>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Code Terminal Card */}
+        {(futureGoal || subjects.length > 0) && (
+          <div className="sp-term rv" ref={termRef}>
+            <div className="sp-bar">
+              <i style={{ background: '#ff5f57' }} />
+              <i style={{ background: '#febc2e' }} />
+              <i style={{ background: '#28c840' }} />
+            </div>
+            <pre>
+              <span className="k">const</span>{' '}
+              {firstName.toLowerCase().replace(/[^a-z0-9]/g, '') || 'student'} = {'{\n'}
+              {'  '}dream:{' '}
+              <span className="s">
+                "{typedDream}
+                <span className="sp-cur" />"
+              </span>
+              ,{'\n'}
+              {subjects.length > 0 && (
+                <>
+                  {'  '}subjects: [
+                  {subjects.map((s, i) => (
+                    <React.Fragment key={i}>
+                      <span className="s">"{s}"</span>
+                      {i < subjects.length - 1 ? ', ' : ''}
+                    </React.Fragment>
+                  ))}
+                  ],{'\n'}
+                </>
+              )}
+              {'  '}batch: <span className="s">"JNV Varanasi 2025–26 ✨"</span>
+              {'\n'}
+              {'}'};
+            </pre>
+          </div>
+        )}
+
+        {/* 03: Interests */}
+        {hasInterests && (
+          <section className="rv">
+            <h2>
+              <b>{nextSecNum()}</b>Interests
+            </h2>
+            <div className="sp-card">
+              {hobbies.length > 0 && (
+                <>
+                  <span className="sp-lb">Hobbies</span>
+                  <div className="sp-chips">
+                    {hobbies.map((h, i) => (
+                      <span className="sp-chip" key={i}>
+                        ✨ {h}
+                      </span>
+                    ))}
+                  </div>
+                </>
+              )}
+              {interests.length > 0 && (
+                <>
+                  <span
+                    className="sp-lb"
+                    style={hobbies.length > 0 ? { marginTop: 16 } : undefined}
+                  >
+                    Interests
+                  </span>
+                  <div className="sp-chips">
+                    {interests.map((item, i) => (
+                      <span className="sp-chip" key={i}>
+                        🪐 {item}
+                      </span>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* 04: Favourites */}
+        {hasFavourites && (
+          <section className="rv">
+            <h2>
+              <b>{nextSecNum()}</b>Favourites
+            </h2>
+
+            {hasFavTiles && (
+              <div
+                className="sp-fav"
+                style={{
+                  gridTemplateColumns: `repeat(${[favBook, favMovie, favSong].filter(Boolean).length}, 1fr)`,
+                }}
+              >
+                {favBook && (
+                  <div className="sp-card sp-tile">
+                    <em>📕</em>
+                    <small>Book</small>
+                    <strong>{favBook}</strong>
+                  </div>
+                )}
+                {favMovie && (
+                  <div className="sp-card sp-tile">
+                    <em>🎞️</em>
+                    <small>Movie</small>
+                    <strong>{favMovie}</strong>
+                  </div>
+                )}
+                {favSong && (
+                  <div className="sp-card sp-tile">
+                    <em>🎵</em>
+                    <small>Song</small>
+                    <strong>{favSong}</strong>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Cosmic Song Player Card powered by yt_link & yt_time */}
+            {hasSongSection && (
+              <div className={`sp-cosmic-card sp-song-card ${isPlaying ? 'playing' : ''}`}>
+                <div className="sp-song-main">
+                  <div className="sp-song-art">
+                    <div className="sp-song-art-in">✨</div>
+                  </div>
+                  <div className="sp-song-info">
+                    <div className="sp-song-eyebrow">ON REPEAT • FAV SONG</div>
+                    <div className="sp-song-title">{songLabel}</div>
+                    <div className="sp-song-sub">
+                      {songStatus || `Paused • ${songLabel}`}
+                      {' · '}
+                      <a href={directYtUrl} target="_blank" rel="noopener noreferrer">
+                        YouTube ↗
+                      </a>
+                    </div>
+                  </div>
+                  <div className="sp-song-ctrl">
+                    <div className="sp-eq" aria-hidden="true">
+                      <span />
+                      <span />
+                      <span />
+                      <span />
+                    </div>
+                    <button
+                      className="sp-play-btn"
+                      type="button"
+                      onClick={handleTogglePlay}
+                      aria-label={`Play or pause ${songLabel}`}
+                    >
+                      {isPlaying ? (
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+                          <path d="M7 5h3.5v14H7zm6.5 0H17v14h-3.5z" />
+                        </svg>
+                      ) : (
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+                          <path d="M8 5.5v13l11-6.5z" />
+                        </svg>
+                      )}
+                    </button>
+                  </div>
+                </div>
+                <div className="sp-song-bar-row">
+                  <span className="sp-song-time">{fmtTime(songPos)}</span>
+                  <div
+                    className="sp-song-track"
+                    role="slider"
+                    aria-label="Song progress"
+                    aria-valuenow={Math.round(songPos)}
+                    tabIndex={0}
+                    onClick={handleTrackSeek}
+                  >
+                    <div
+                      className="sp-song-fill"
+                      style={{
+                        width: `${Math.min(100, Math.max(0, (songPos / Math.max(1, songDur)) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                  <span className="sp-song-time tot">{fmtTime(songDur)}</span>
+                </div>
+                {ytVideoId && (
+                  <div className="sp-yt-hidden">
+                    <div id="sp-yt-player" />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Favourite Quote Card with qt_emoji above */}
+            {favQuote && (
+              <div className="sp-card sp-bloom rv">
+                <div className="sp-fl">{quoteEmoji}</div>
+                <p>“{favQuote}”</p>
+                <small>— favourite quote</small>
+              </div>
+            )}
+
+            {/* 3D Flip Hidden Talent Card */}
+            {hiddenTalent && (
+              <div
+                className={`sp-flip ${flipped ? 'on' : ''}`}
+                tabIndex={0}
+                role="button"
+                aria-label="Tap to reveal hidden talent"
+                onClick={() => setFlipped((f) => !f)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setFlipped((f) => !f);
+                  }
+                }}
+              >
+                <div className="sp-fi">
+                  <div className="sp-fr">
+                    🤫 Hidden talent?
+                    <small>tap to reveal</small>
+                  </div>
+                  <div className="sp-bk">{hiddenTalent}</div>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* 05: Navodaya Diaries Timeline */}
+        {hasDiaries && (
+          <section className="rv">
+            <h2>
+              <b>{nextSecNum()}</b>Navodaya Diaries
+            </h2>
+            <div className="sp-tl">
+              {navMeans && (
+                <div className="sp-card sp-it">
+                  <h3>What Navodaya means</h3>
+                  <p>{navMeans}</p>
+                </div>
+              )}
+
+              {jnvMemory && (
+                <div className="sp-card sp-it">
+                  <h3>Favourite JNV memory</h3>
+                  {memoryChips.length > 1 ? (
+                    <div className="sp-chips">
+                      {memoryChips.map((m, i) => (
+                        <span className="sp-chip" key={i}>
+                          ✨ {m}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p>{jnvMemory}</p>
+                  )}
+                </div>
+              )}
+
+              {willMiss && (
+                <div className="sp-card sp-it">
+                  <h3>What I’ll miss</h3>
+                  {willMiss.length <= 28 ? <p className="sp-big">{willMiss}</p> : <p>{willMiss}</p>}
+                </div>
+              )}
+
+              {favTeacher && (
+                <div className="sp-card sp-it">
+                  <h3>Favourite teacher</h3>
+                  <p>{favTeacher}</p>
+                  {favTeacherReason && <p className="sp-mut">Why? {favTeacherReason}</p>}
+                </div>
+              )}
+
+              {jnvChanged && (
+                <div className="sp-card sp-it">
+                  <h3>How JNV changed me</h3>
+                  <p>{jnvChanged}</p>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* Published Stories, Photos & Creative Works by this Student */}
+        {studentWorks.length > 0 && (
+          <section className="rv">
+            <h2>
+              <b>{nextSecNum()}</b>Published in The Chronicle
+            </h2>
+            <div className="sp-tl">
+              {studentWorks.map((work) => (
+                <div className="sp-card sp-it" key={work.id}>
+                  <h3>
+                    {work.section.toUpperCase()}
+                    {work.category ? ` · ${work.category}` : ''}
+                  </h3>
+                  {work.title && (
+                    <p style={{ fontWeight: 600, fontSize: 16, marginBottom: 6 }}>{work.title}</p>
+                  )}
+                  {work.image_url && (
+                    <img
+                      src={work.image_url}
+                      alt={work.title || work.excerpt || 'Student submission'}
+                      style={{
+                        width: '100%',
+                        borderRadius: 12,
+                        marginTop: 4,
+                        marginBottom: 8,
+                        display: 'block',
+                      }}
+                    />
+                  )}
+                  {(work.content || work.excerpt) && <p>{work.content || work.excerpt}</p>}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Yearbook Wall Emoji Reactions */}
+        <section className="rv">
+          <div className="sp-cosmic-card sp-vibes-card">
+            <div className="sp-vibes-kick">{nextSecNum()} // YEARBOOK WALL</div>
+            <h3 className="sp-vibes-title">Send Vibes to {firstName}</h3>
+            <p className="sp-vibes-sub">Tap an emoji to shower starlight &amp; wishes</p>
+            <div className="sp-vibes-grid">
+              {[
+                { k: 'heart', em: '💙' },
+                { k: 'sparkle', em: '✨' },
+                { k: 'rocket', em: '🚀' },
+                { k: 'noodle', em: '🍜' },
+              ].map((btn) => (
+                <button
+                  key={btn.k}
+                  className={`sp-vibe-btn ${poppedKey === btn.k ? 'pop' : ''}`}
+                  type="button"
+                  data-k={btn.k}
+                  onClick={(e) => handleVibeClick(e, btn.k, btn.em)}
+                >
+                  <span className="sp-vibe-em">{btn.em}</span>
+                  <span className="sp-vibe-num">{vibes[btn.k]}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* One More Thing Card */}
+        {(extraTitle || extraBrief) && (
+          <section className="rv">
+            <div className="sp-card sp-last">
+              <span className="sp-lb">One more thing…</span>
+              {extraTitle && <div className="sp-bas">{extraTitle}</div>}
+              {extraBrief && <p>{extraBrief}</p>}
+            </div>
+          </section>
+        )}
+
+        {/* Anonymous Nicknames Section */}
+        <section className="rv">
+          <h2>
+            <b>{nextSecNum()}</b>Nicknames
+          </h2>
+
+          <div className="sp-card sp-nick-card">
+            {studentNicknames.length > 0 ? (
+              <div className="sp-nick-list">
+                {studentNicknames.map((n) => (
+                  <span className="sp-nick-chip" key={n.id}>
+                    <span>🏷️ {n.nickname}</span>
+                    {isAdmin && n.authorName && (
+                      <small className="sp-nick-by">by {n.authorName}</small>
+                    )}
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        className="sp-nick-del"
+                        onClick={() => onDeleteNickname?.(n.id)}
+                        aria-label={`Delete nickname ${n.nickname}`}
+                        title="Remove nickname"
+                      >
+                        ×
+                      </button>
+                    )}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <p className="sp-nick-empty">
+                No nicknames yet — be the first to give {firstName} one!
+              </p>
+            )}
+
+            {currentUser ? (
+              <form className="sp-nick-form" onSubmit={handleNicknameSubmit}>
+                <span className="sp-lb">
+                  Give {firstName} a nickname (posted anonymously)
+                </span>
+                <div className="sp-nick-row">
+                  <input
+                    type="text"
+                    maxLength={40}
+                    className="sp-note-input sp-nick-input"
+                    placeholder="e.g. Chhota Bheem, Einstein, Maggi King…"
+                    value={nicknameInput}
+                    onChange={(e) => setNicknameInput(e.target.value)}
+                  />
+                  <button
+                    type="submit"
+                    className="sp-pill-btn sp-nick-btn"
+                    disabled={savingNickname || !nicknameInput.trim()}
+                  >
+                    {savingNickname ? 'Adding…' : 'Add 🏷️'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="sp-nick-login">
+                <small>
+                  Log in with your batch password to give {firstName} an anonymous nickname
+                </small>
+                <button
+                  type="button"
+                  className="sp-pill-btn"
+                  style={{ marginTop: 10 }}
+                  onClick={onOpenLogin}
+                >
+                  Login to Give Nickname 🔒
+                </button>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Exclusive Classmate Notes Wall */}
+        <section className="rv">
+          <h2>
+            <b>{nextSecNum()}</b>Classmate Notes
+          </h2>
+          {currentUser ? (
+            <form className="sp-card sp-note-form" onSubmit={handleAddNote}>
+              <span className="sp-lb">
+                Signing as {currentUser.qt_emoji || '✨'} {currentUser.name}
+              </span>
+              <textarea
+                rows={2}
+                className="sp-note-input"
+                placeholder={`Write a yearbook memory for ${firstName}…`}
+                value={noteText}
+                onChange={(e) => setNoteText(e.target.value)}
+              />
+              <button type="submit" className="sp-pill-btn" style={{ marginTop: 10 }}>
+                Post Note ✨
+              </button>
+            </form>
+          ) : (
+            <div className="sp-card" style={{ textAlign: 'center' }}>
+              <small>Log in with your batch password to sign {firstName}’s yearbook wall</small>
+            </div>
+          )}
+
+          {wallNotes.map((n) => (
+            <div className="sp-card" key={n.id} style={{ marginTop: 10 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span className="sp-lb" style={{ marginBottom: 4 }}>
+                  {n.emoji} {n.author}
+                </span>
+                {currentUser && String(currentUser.id) === String(n.authorId) && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteNote(n.id)}
+                    aria-label="Delete your note"
+                    style={{
+                      background: 'none',
+                      border: 0,
+                      color: 'var(--mut)',
+                      cursor: 'pointer',
+                      fontSize: 12,
+                    }}
+                  >
+                    Delete
+                  </button>
+                )}
+              </div>
+              <p style={{ margin: 0, whiteSpace: 'pre-line' }}>{n.text}</p>
+            </div>
+          ))}
+        </section>
+
+        {/* Footer */}
+        <footer className="sp-footer">
+          {insta && (
+            <a
+              className="sp-ig sp-ig-foot"
+              href={insta.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`${fullName} on Instagram`}
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+              >
+                <rect x="3" y="3" width="18" height="18" rx="5" />
+                <circle cx="12" cy="12" r="4" />
+                <circle cx="17.5" cy="6.5" r=".7" fill="currentColor" />
+              </svg>
+              {insta.handle}
+            </a>
+          )}
+
+          <div>
+            Made with 🤍 for {fullName}
+            <br />
+            JNV memories, forever ✨
+          </div>
+
+          <div className="sp-foot-nav">
+            {total > 1 && (
+              <button type="button" className="sp-pill-btn" onClick={() => onStep(-1)}>
+                ← Prev
+              </button>
+            )}
+            <button type="button" className="sp-pill-btn" onClick={onBack}>
+              All Students
+            </button>
+            {total > 1 && (
+              <button type="button" className="sp-pill-btn" onClick={() => onStep(1)}>
+                Next →
+              </button>
+            )}
+          </div>
+        </footer>
+      </main>
+
+      {/* Full-Size Profile Picture Lightbox Modal */}
+      {photoUrl && !imgFailed && (
+        <div
+          className={`sp-pfp-modal ${pfpOpen ? 'open' : ''}`}
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Full size profile picture of ${fullName}`}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPfpOpen(false);
+          }}
+        >
+          <button
+            className="sp-pfp-close"
+            type="button"
+            aria-label="Close full size photo"
+            onClick={() => setPfpOpen(false)}
+          >
+            ✕
+          </button>
+          <div className="sp-pfp-box">
+            <img className="sp-pfp-full" src={photoUrl} alt={`${fullName} full size`} />
+            <p className="sp-pfp-cap">
+              {fullName}
+              {insta ? ` · ${insta.handle}` : house ? ` · ${house} House` : ''}
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
